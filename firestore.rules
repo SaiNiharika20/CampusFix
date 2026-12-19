@@ -1,0 +1,404 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Helpers (Evaluation order: Auth -> Static -> DB)
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 180 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'psainiharika2005@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'Electricity',
+        'Water Supply',
+        'Classroom',
+        'Laboratory',
+        'Washroom',
+        'Hostel',
+        'Wi-Fi / Internet',
+        'Cleanliness',
+        'Library',
+        'Infrastructure',
+        'Other'
+      ];
+    }
+
+    function isValidPriority(p) {
+      return p in ['Low', 'Medium', 'High'];
+    }
+
+    function isValidStatus(s) {
+      return s in [
+        'Submitted',
+        'Under Review',
+        'Assigned',
+        'In Progress',
+        'Resolved',
+        'Rejected'
+      ];
+    }
+
+    function isValidUrlOrEmpty(u) {
+      return u is string && u.size() <= 1000 && (
+        u == '' || u.matches('^https://.*')
+      );
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (called on BOTH create & update)
+    // ---------------------------------------------------------
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && optStr(data, 'displayName', 120)
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'role',
+          'studentIdNumber', 'department', 'phone',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && isValidEmail(data.email)
+        && data.role in ['student', 'admin']
+        && optStr(data, 'studentIdNumber', 40)
+        && optStr(data, 'department', 100)
+        && optStr(data, 'phone', 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['id', 'name', 'active', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'headName', 'contactEmail',
+          'description', 'categories', 'active', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && optStr(data, 'headName', 120)
+        && (!( 'contactEmail' in data ) || data.contactEmail == '' || isValidEmail(data.contactEmail))
+        && optStr(data, 'description', 400)
+        && (!('categories' in data) || (
+          data.categories is list
+          && data.categories.size() <= 15
+          && (data.categories.size() == 0 || data.categories[0] is string)
+        ))
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+        'complaintId', 'referenceCode', 'studentId', 'studentName',
+        'studentEmail', 'title', 'description', 'category',
+        'location', 'priority', 'status', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'complaintId', 'referenceCode', 'studentId', 'studentName',
+          'studentEmail', 'studentIdNumber', 'title', 'description',
+          'category', 'location', 'priority', 'status',
+          'imageUrl', 'imageName', 'assignedDepartment', 'adminRemarks',
+          'aiSuggestedCategory', 'aiSuggestedPriority', 'aiSummary',
+          'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.complaintId)
+        && data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 32 && data.referenceCode.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidEmail(data.studentEmail)
+        && optStr(data, 'studentIdNumber', 40)
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 15 && data.description.size() <= 2000
+        && isValidCategory(data.category)
+        && data.location is string && data.location.size() >= 3 && data.location.size() <= 180
+        && isValidPriority(data.priority)
+        && isValidStatus(data.status)
+        && (!('imageUrl' in data) || isValidUrlOrEmpty(data.imageUrl))
+        && optStr(data, 'imageName', 200)
+        && optStr(data, 'assignedDepartment', 120)
+        && optStr(data, 'adminRemarks', 1500)
+        && optStr(data, 'aiSuggestedCategory', 60)
+        && optStr(data, 'aiSuggestedPriority', 20)
+        && optStr(data, 'aiSummary', 600)
+        && optBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplaintUpdate(data) {
+      return data.keys().hasAll([
+        'complaintId', 'studentId', 'authorId', 'authorName',
+        'authorRole', 'type', 'message', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'complaintId', 'studentId', 'authorId', 'authorName',
+          'authorRole', 'type', 'message', 'previousStatus',
+          'newStatus', 'createdAt'
+        ])
+        && isValidId(data.complaintId)
+        && isValidId(data.studentId)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.authorRole in ['student', 'admin']
+        && data.type in ['created', 'comment', 'status_change', 'assignment', 'admin_remark']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1200
+        && optStr(data, 'previousStatus', 40)
+        && optStr(data, 'newStatus', 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly([
+          'userId', 'complaintId', 'referenceCode',
+          'title', 'message', 'read', 'createdAt'
+        ])
+        && isValidId(data.userId)
+        && optStr(data, 'complaintId', 128)
+        && optStr(data, 'referenceCode', 32)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // /admins/{uid} — Administrator Allowlist
+    // ---------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(uid)
+        && isValidAdminMember(incoming())
+        && incoming().uid == uid
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(uid)
+        && isValidAdminMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email']);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------------------------------------------------------
+    // /users/{uid} — User Profiles (Strict PII Isolation)
+    // ---------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedEmail()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUser(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'student' || isAdmin());
+      allow update: if isVerifiedEmail()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == uid
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'studentIdNumber', 'department', 'phone', 'updatedAt'
+            ]))
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'studentIdNumber', 'department', 'phone', 'role', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------------------------------------------------------
+    // /departments/{departmentId} — Maintenance Departments
+    // ---------------------------------------------------------
+    match /departments/{departmentId} {
+      allow get: if isSignedIn() && isValidId(departmentId);
+      allow list: if isSignedIn() && resource.data.active is bool;
+      allow create: if isAdmin()
+        && isValidId(departmentId)
+        && isValidDepartment(incoming())
+        && incoming().id == departmentId
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(departmentId)
+        && isValidDepartment(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'headName', 'contactEmail', 'description', 'categories', 'active'
+        ]);
+      allow delete: if isAdmin() && isValidId(departmentId);
+    }
+
+    // ---------------------------------------------------------
+    // /complaints/{complaintId} — Core Issue Reports
+    // ---------------------------------------------------------
+    match /complaints/{complaintId} {
+      allow get: if isSignedIn()
+        && isValidId(complaintId)
+        && (resource.data.studentId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.studentId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedEmail()
+        && isValidId(complaintId)
+        && isValidComplaint(incoming())
+        && incoming().complaintId == complaintId
+        && (
+          (incoming().studentId == request.auth.uid
+            && incoming().status == 'Submitted'
+            && (!('assignedDepartment' in incoming()) || incoming().assignedDepartment == '')
+            && (!('adminRemarks' in incoming()) || incoming().adminRemarks == '')
+            && (!('isDemo' in incoming()) || incoming().isDemo == false))
+          || isAdmin()
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(complaintId)
+        && isValidComplaint(incoming())
+        && incoming().complaintId == existing().complaintId
+        && incoming().referenceCode == existing().referenceCode
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin triage, assignment, status transition, remarks
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'priority', 'category', 'assignedDepartment',
+            'adminRemarks', 'aiSuggestedCategory', 'aiSuggestedPriority',
+            'aiSummary', 'updatedAt'
+          ]))
+          // Action: Student edits their own complaint ONLY while still Submitted (pending)
+          || (request.auth.uid == existing().studentId
+            && existing().status == 'Submitted'
+            && incoming().status == 'Submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'location',
+              'priority', 'imageUrl', 'imageName',
+              'aiSuggestedCategory', 'aiSuggestedPriority', 'aiSummary',
+              'updatedAt'
+            ]))
+        );
+      allow delete: if isVerifiedEmail()
+        && isValidId(complaintId)
+        && (
+          (resource.data.studentId == request.auth.uid && resource.data.status == 'Submitted')
+          || isAdmin()
+        );
+    }
+
+    // ---------------------------------------------------------
+    // /complaint_updates/{updateId} — Timeline & Comments
+    // ---------------------------------------------------------
+    match /complaint_updates/{updateId} {
+      allow get: if isSignedIn()
+        && isValidId(updateId)
+        && (resource.data.studentId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.studentId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedEmail()
+        && isValidId(updateId)
+        && isValidComplaintUpdate(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/complaints/$(incoming().complaintId))
+        && (
+          (incoming().authorRole == 'student'
+            && incoming().type in ['created', 'comment']
+            && incoming().studentId == request.auth.uid
+            && get(/databases/$(database)/documents/complaints/$(incoming().complaintId)).data.studentId == request.auth.uid)
+          || (isAdmin()
+            && incoming().authorRole == 'admin'
+            && incoming().studentId == get(/databases/$(database)/documents/complaints/$(incoming().complaintId)).data.studentId)
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(updateId);
+    }
+
+    // ---------------------------------------------------------
+    // /notifications/{notificationId} — User Notifications
+    // ---------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn()
+        && isValidId(notificationId)
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedEmail()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && (incoming().userId == request.auth.uid || isAdmin());
+      allow update: if isVerifiedEmail()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && (resource.data.userId == request.auth.uid || isAdmin())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn()
+        && isValidId(notificationId)
+        && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+  }
+}

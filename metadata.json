@@ -1,0 +1,6 @@
+{
+  "name": "Campus Fix",
+  "description": "Smart Campus Issue Reporting & Resolution System for students and campus administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
